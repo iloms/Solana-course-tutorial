@@ -1,0 +1,472 @@
+#####
+TITLE: ACCOUNT OWNERSHIP AND INTRO TO ANCHOR DEVELOPMENT
+####
+FILE: LIB.RS
+pub mod constants;
+pub mod error;
+pub mod instructions;
+pub mod state;
+
+use anchor_lang::prelude::*;
+
+pub use constants::*;
+pub use instructions::*;
+
+use anchor_lang::InitSpace;
+
+declare_id!("2ZbGgWg54Yceuq3svYqsM7Ewksi3apBKv2zsU4enQRRQ");
+
+#[program]
+pub mod anchor {
+    use super::*;
+
+    pub fn initialize(ctx: Context<InitializeCounter>) -> Result<()> {
+        // The counter will be mutable cause we are modifying it
+        let counter = &mut ctx.accounts.count;
+        counter.value = 0;
+        msg!("Counter: {}", counter.value);
+        msg!("This program was called by: {:?}", ctx.accounts.user.key);
+        Ok(())
+    }
+
+    // Add the counter
+    pub fn increment(ctx: Context<AddCounter>) -> Result<()> {
+        let counter = &mut ctx.accounts.count;
+        msg!("Previous Counter: {}", counter.value);
+        counter.value = counter.value.checked_add(1).unwrap();
+        msg!("Counter Incremented!");
+        msg!("Counter: {}", counter.value);
+        Ok(())
+    }
+
+    // Subtract the counter
+    pub fn decrease(ctx: Context<AddCounter>) -> Result<()> {
+        let counter = &mut ctx.accounts.count;
+        msg!("Previous Counter: {}", counter.value);
+        counter.value = counter.value.checked_sub(1).unwrap();
+        msg!("Counter Decremented!");
+        msg!("Counter: {}", counter.value);
+        Ok(())
+    }
+}
+
+// State the value type of the number
+#[account]
+#[derive(InitSpace)]
+pub struct Number {
+    pub value: u64,
+}
+
+// Create accounts to initialize the counter program
+#[derive(Accounts)]
+pub struct InitializeCounter<'info> {
+    // A signer - mutable bcos it is paying
+    #[account(mut)]
+    pub user: Signer<'info>,
+
+    // Initialize the Account
+    #[account(init, payer = user, space = 8 + Number::INIT_SPACE)]
+    pub count: Account<'info, Number>,
+
+    // The program
+    pub system_program: Program<'info, System>,
+}
+
+// Create lsit of accunts to add the counter
+#[derive(Accounts)]
+pub struct AddCounter<'info> {
+    // Add the same account type for initializing
+    #[account(mut)]
+    pub count: Account<'info, Number>,
+
+    // The signer
+    pub user: Signer<'info>,
+}
+
+### 
+TEST
+import * as anchor from "@coral-xyz/anchor"
+import { Program } from "@coral-xyz/anchor"
+import { expect } from "chai"
+import { Anchor } from "../../../target/types/anchor"
+
+describe("anchor-counter", () => {
+    // Configure the client to use the local cluster.
+    const provider = anchor.AnchorProvider.env()
+    anchor.setProvider(provider)
+
+    // Import workspace
+    const programs = anchor.workspace.Anchor as Program<Anchor>;
+
+    // Create a new keypair for the program
+    const state = anchor.web3.Keypair.generate();
+
+
+    it("Is initialized!", async () => {
+        const signature = await programs.methods
+            .initialize()
+            .accounts({ count: state.publicKey })
+            .signers([state])
+            .rpc();
+
+        console.log("Your transaction signature is: ", signature);
+
+
+        // Run acheck that the expected value is 0
+        const accounts = await programs.account["number"].fetch(state.publicKey);
+        expect(accounts.value.toNumber() === 0);
+    })
+
+    it("add counter!", async () => {
+        const signature = await programs.methods
+            .increment()
+            .accounts({
+                count: state.publicKey,
+                user: provider.wallet.publicKey,
+            })
+            .rpc();
+
+        console.log("Your transaction signature is: ", signature);
+
+        // Run acheck that the expected value is 1
+        const accounts = await programs.account["number"].fetch(state.publicKey);
+        expect(accounts.value.toNumber() === 1);
+    })
+
+    it("subtract counter!", async () => {
+        const signature = await programs.methods
+            .decrease()
+            .accounts({
+                count: state.publicKey,
+            })
+            .rpc();
+
+        console.log("Your transaction signature is: ", signature);
+
+        // Run acheck that the expected value is 1
+        const accounts = await programs.account["number"].fetch(state.publicKey);
+        expect(accounts.value.toNumber() === 1);
+    })
+})
+
+
+
+
+
+PART 2
+FILE: lib.RS
+// ####
+// TiTLE - PDAs AND ACCOUNTS
+// ####
+pub mod constants;
+pub mod error;
+pub mod instructions;
+pub mod state;
+
+use anchor_lang::prelude::*;
+
+pub use constants::*;
+pub use error::*;
+pub use instructions::*;
+
+use anchor_lang::InitSpace;
+
+// This program will allow users to:
+
+// Use a PDA to initialize a new movie review account to store the review
+// Update the content of an existing movie review account
+// Close an existing movie review account
+
+declare_id!("2ZbGgWg54Yceuq3svYqsM7Ewksi3apBKv2zsU4enQRRQ");
+
+// WRITE THE STATNDARDS so we can perform some checks
+const MIN_RATING: u8 = 1;
+const MAX_RATING: u8 = 5;
+const MAX_TITLE_LENGTH: usize = 20;
+const MAX_DESCRIPTION_LENGTH: usize = 50;
+
+#[program]
+pub mod anchor {
+    use super::*;
+
+    pub fn add_movie_review(
+        ctx: Context<AddMovieReview>,
+        title: String,
+        description: String,
+        rating: u8,
+    ) -> Result<()> {
+        // The rating must betweeen 1 and 5
+        require!(
+            rating >= MIN_RATING && rating <= MAX_RATING,
+            MovieReviewError::InvalidRating
+        );
+
+        // The tilte length must be <= 20
+        require!(
+            title.len() <= MAX_TITLE_LENGTH,
+            MovieReviewError::TitleTooLong
+        );
+
+        // The description length must be <= 50
+        require!(
+            description.len() <= MAX_DESCRIPTION_LENGTH,
+            MovieReviewError::DescriptionTooLong
+        );
+
+        // Display the review account
+        msg!("Movie review account created!");
+        msg!("Title: {}", title);
+        msg!("Description: {}", description);
+        msg!("Rating: {}", rating);
+
+        // title in the instruction doesnt get used itself, because it will be used in the account validation of movie_review
+        let movie_account = &mut ctx.accounts.movie_review;
+        // Let the reviewer be the initializer of the account and they will be the payer
+        movie_account.reviewer = ctx.accounts.initializer.key();
+        movie_account.rating = rating;
+        movie_account.description = description;
+
+        Ok(())
+    }
+
+    // Update the movie_review
+    pub fn update_movie_review(
+        ctx: Context<UpdateMovieReviews>,
+        title: String,
+        description: String,
+        rating: u8,
+    ) -> Result<()> {
+        // The rating must betweeen 1 and 5
+        require!(
+            rating >= MIN_RATING && rating <= MAX_RATING,
+            MovieReviewError::InvalidRating
+        );
+
+        // The tilte length must be <= 20
+        require!(
+            title.len() <= MAX_TITLE_LENGTH,
+            MovieReviewError::TitleTooLong
+        );
+
+        // The description length must be <= 50
+        require!(
+            description.len() <= MAX_DESCRIPTION_LENGTH,
+            MovieReviewError::DescriptionTooLong
+        );
+
+        // Display the review account
+        msg!("Movie review account space relocated!");
+        msg!("Title: {}", title);
+        msg!("Description: {}", description);
+        msg!("Rating: {}", rating);
+
+        // title in the instruction doesnt get used itself, because it will be used in the account validation of movie_review
+        let movie_account = &mut ctx.accounts.movie_review;
+        movie_account.rating = rating;
+        movie_account.description = description;
+
+        Ok(())
+    }
+
+    // Delete the movie_review
+    pub fn delete_movie_review(_ctx: Context<DeleteMovieReviews>, title: String) -> Result<()> {
+        msg!("Movie Deleted: {}", title);
+        Ok(())
+    }
+}
+
+// State the data types of the movie account
+#[account]
+#[derive(InitSpace)]
+pub struct MovieAccountState {
+    pub reviewer: Pubkey,
+    pub rating: u8,
+    #[max_len(20)]
+    pub title: String,
+    #[max_len(50)]
+    pub description: String,
+}
+
+// Create a list of accounts required to be passed in the instruction
+#[derive(Accounts)]
+#[instruction(title:String)]
+pub struct AddMovieReview<'info> {
+    // The initializer
+    #[account(mut)]
+    pub initializer: Signer<'info>,
+
+    // The sysytem program
+    pub system_program: Program<'info, System>,
+
+    // The movie_review is a PDA account so we must pass in seeds and bumps
+    #[account(
+        init,
+        seeds=[title.as_bytes(), initializer.key().as_ref()], // movie's title and the reviewer's public key
+        bump,
+        payer = initializer,
+        space = 8 + MovieAccountState::INIT_SPACE
+        )]
+    pub movie_review: Account<'info, MovieAccountState>,
+}
+
+// Create a list of accounts that will be passed into update_movie_review instruction
+// Use the realloc constraint - It set to the new space required by the movie_review account based on the update value of description
+#[derive(Accounts)]
+#[instruction(title:String)]
+pub struct UpdateMovieReviews<'info> {
+    // The initializer
+    #[account(mut)]
+    pub initializer: Signer<'info>,
+
+    // The sysytem program
+    pub system_program: Program<'info, System>,
+
+    // The movie_review is a PDA account so we must pass in seeds and bumps
+    #[account( // Since is already initialized no init needed
+        mut,
+        seeds=[title.as_bytes(), initializer.key().as_ref()], // movie's title and the reviewer's public key
+        bump,
+        realloc = 8 + MovieAccountState::INIT_SPACE,
+        realloc::payer = initializer,
+        realloc::zero = true,
+        )]
+    pub movie_review: Account<'info, MovieAccountState>,
+}
+
+// Create a list of accounts that will be passed into delete_movie_review instruction
+// Use the close constraint
+#[derive(Accounts)]
+#[instruction(title:String)]
+pub struct DeleteMovieReviews<'info> {
+    // The initializer
+    #[account(mut)]
+    pub initializer: Signer<'info>,
+
+    // The sysytem program
+    pub system_program: Program<'info, System>,
+
+    // The movie_review is a PDA account so we must pass in seeds and bumps
+    #[account(
+        mut,
+        seeds=[title.as_bytes(), initializer.key().as_ref()], // movie's title and the reviewer's public key
+        bump,
+        close = initializer,  // It closes the account at the end of the instruction and sends lamports to the initializer
+        )]
+    pub movie_review: Account<'info, MovieAccountState>,
+}
+
+TEST
+FILE: ancor-counter.ts
+import * as anchor from "@coral-xyz/anchor"
+import { Program } from "@coral-xyz/anchor"
+import { expect } from "chai"
+import { Anchor } from "../../../target/types/anchor"
+
+
+describe("anchor-movie-review", () => {
+    // Configure the client to use the local cluster
+    const provider = anchor.AnchorProvider.env();
+    anchor.setProvider(provider);
+
+    const programs = anchor.workspace.Anchor as Program<Anchor>;
+
+    // We do 3 things
+    // - Create default values for the movie review account
+    // - Derive the movie review account PDA
+    // - Create placeholders for tests
+
+    // - Create default values for the movie review account
+    const movie = {
+        title: "HACKER",
+        description: "How to hack a program",
+        rating: 4,
+    }
+
+    // - Derive the movie review account PDA
+    const [moviePDA] = anchor.web3.PublicKey.findProgramAddressSync(
+        [Buffer.from(movie.title), provider.wallet.publicKey.toBuffer()],
+        programs.programId,
+    );
+
+
+    it("Movie review is added!", async () => {
+        // Write your tests here
+        const tx = await programs.methods
+            .addMovieReview(movie.title, movie.description, movie.rating)
+            .rpc();
+
+        // Get transaction signature
+        console.log("Your transaction signature is: ", tx);
+
+        // Get the data structures in the MovieAccountState
+        const account = await programs.account.movieAccountState.fetch(moviePDA);
+        expect(movie.title === account.title);
+        expect(movie.description === account.description);
+        expect(movie.rating === account.rating);
+
+        // expect(account.title).to.equal(movie.title);
+        // expect(account.description).to.equal(movie.description);
+        // expect(account.rating).to.equal(movie.rating);
+        // try {
+        // } catch (error) {
+        //     console.log("Error: ", error);
+        //     throw error;
+        // }
+    });
+
+    it("Movie review is updated!", async () => {
+        // Write your tests here
+        // MAke some updates
+        const newDescription = "This a hacker series";
+        const newRating = 2;
+
+        const tx = await programs.methods
+            .updateMovieReview(movie.title, newDescription, newRating)
+            .rpc();
+
+        // Get transaction signature
+        console.log("Your transaction signature is: ", tx);
+
+        // Get the data structures in the MovieAccountState
+        const account = await programs.account.movieAccountState.fetch(moviePDA);
+        expect(movie.title === account.title);
+        expect(newDescription === account.description);
+        expect(newRating === account.rating);
+        expect(account.reviewer === provider.wallet.publicKey);
+
+        // expect(account.description).to.equal(newDescription);
+        // expect(account.title).to.equal(movie.title);
+        // expect(account.rating).to.equal(newRating);
+        // try {
+        //     expect(account.reviewer.toString()).to.equal(provider.wallet.publicKey.toString());
+        // } catch (error) {
+        //     console.log("Error: ", error);
+        //     throw error;
+        // }
+    });
+
+    it("Movie review is deleted!", async () => {
+        // Write your tests here
+        const tx = await programs.methods
+            .deleteMovieReview(movie.title)
+            .rpc();
+
+        // Get transaction signature
+        console.log("Your transaction signature is: ", tx);
+        // try {
+
+        //     try {
+        //         await programs.account.movieAccountState.fetch(moviePDA);
+        //         throw new Error("Account should have been deleted");
+        //     } catch (error) {
+        //         expect(error.message).to.include("Account does not exist");
+        //     }
+        // } catch (error) {
+        //     console.log("Error: ", error);
+        //     throw error;
+        // }
+    });
+
+})
+
+
